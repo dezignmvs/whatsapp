@@ -59,6 +59,7 @@ import type {
   AuthUser,
   RepeatOption,
   ScheduledMessage,
+  WhatsAppContact,
   WhatsAppState,
 } from "@/types/whatsapp";
 
@@ -125,6 +126,7 @@ export function App() {
     lastError: null,
   });
   const [messages, setMessages] = useState<ScheduledMessage[]>([]);
+  const [waContacts, setWaContacts] = useState<WhatsAppContact[]>([]);
   const [socketConnected, setSocketConnected] = useState(false);
 
   // Navigation & mobile drawer
@@ -135,6 +137,7 @@ export function App() {
   const [recipientName, setRecipientName] = useState("");
   const [countryDial, setCountryDial] = useState("+91");
   const [phoneNumber, setPhoneNumber] = useState("");
+  const [selectedGroupJid, setSelectedGroupJid] = useState<string | null>(null);
   const [contactPickerOpen, setContactPickerOpen] = useState(false);
   const [contactSearch, setContactSearch] = useState("");
   const [messageText, setMessageText] = useState("");
@@ -151,7 +154,8 @@ export function App() {
   const [queueSearch, setQueueSearch] = useState("");
 
   const cleanDigits = phoneNumber.replace(/\D/g, "");
-  const fullRecipient = cleanDigits ? `${countryDial}${cleanDigits}` : "";
+  const fullRecipient =
+    selectedGroupJid || (cleanDigits ? `${countryDial}${cleanDigits}` : "");
 
   function handleAuthSuccess(newToken: string, newUser: AuthUser) {
     localStorage.setItem("pulsewa_token", newToken);
@@ -166,6 +170,7 @@ export function App() {
     setToken(null);
     setUser(null);
     setMessages([]);
+    setWaContacts([]);
     setWaState({
       status: "connecting",
       qr: null,
@@ -210,6 +215,7 @@ export function App() {
     });
     socket.on("wa:status", (state: WhatsAppState) => setWaState(state));
     socket.on("wa:messages", (list: ScheduledMessage[]) => setMessages(list));
+    socket.on("wa:contacts", (list: WhatsAppContact[]) => setWaContacts(list));
 
     return () => {
       socket.disconnect();
@@ -238,36 +244,34 @@ export function App() {
     });
   }, [messages, activeTab, queueSearch]);
 
-  const recentContacts = useMemo(() => {
-    const map = new Map<string, { recipient: string; recipientName: string }>();
-    for (const m of messages) {
-      if (!map.has(m.recipient)) {
-        map.set(m.recipient, {
-          recipient: m.recipient,
-          recipientName: m.recipientName || "",
-        });
-      }
-    }
-    const list = Array.from(map.values());
+  const filteredWaContacts = useMemo(() => {
     const q = contactSearch.trim().toLowerCase();
-    if (!q) return list;
-    return list.filter(
+    if (!q) return waContacts;
+    return waContacts.filter(
       (c) =>
-        c.recipient.toLowerCase().includes(q) ||
-        c.recipientName.toLowerCase().includes(q)
+        c.name.toLowerCase().includes(q) ||
+        c.phone.toLowerCase().includes(q) ||
+        c.jid.toLowerCase().includes(q)
     );
-  }, [messages, contactSearch]);
+  }, [waContacts, contactSearch]);
 
-  function selectRecentContact(contact: { recipient: string; recipientName: string }) {
-    const sorted = [...COUNTRY_CODES].sort((a, b) => b.dial.length - a.dial.length);
-    const matched = sorted.find((c) => contact.recipient.startsWith(c.dial));
-    if (matched) {
-      setCountryDial(matched.dial);
-      setPhoneNumber(contact.recipient.slice(matched.dial.length));
+  function selectWhatsAppContact(contact: WhatsAppContact) {
+    if (contact.isGroup) {
+      setSelectedGroupJid(contact.jid);
+      setPhoneNumber("");
+      setRecipientName(contact.name);
     } else {
-      setPhoneNumber(contact.recipient.replace(/^\+/, ""));
+      setSelectedGroupJid(null);
+      const sorted = [...COUNTRY_CODES].sort((a, b) => b.dial.length - a.dial.length);
+      const matched = sorted.find((c) => contact.phone.startsWith(c.dial));
+      if (matched) {
+        setCountryDial(matched.dial);
+        setPhoneNumber(contact.phone.slice(matched.dial.length));
+      } else {
+        setPhoneNumber(contact.phone.replace(/^\+/, ""));
+      }
+      setRecipientName(contact.name !== contact.phone ? contact.name : "");
     }
-    setRecipientName(contact.recipientName);
     setContactPickerOpen(false);
     setContactSearch("");
   }
@@ -319,8 +323,8 @@ export function App() {
     e.preventDefault();
     setFormError(null);
 
-    if (!cleanDigits) {
-      setFormError("Please enter a valid phone number.");
+    if (!fullRecipient) {
+      setFormError("Please enter a phone number or select a WhatsApp contact.");
       return;
     }
     if (!messageText.trim() && !imageFile) {
@@ -356,6 +360,7 @@ export function App() {
       setMessageText("");
       setRecipientName("");
       setPhoneNumber("");
+      setSelectedGroupJid(null);
       clearSelectedImage();
     } catch (err) {
       setFormError(err instanceof Error ? err.message : "Something went wrong");
@@ -666,63 +671,76 @@ export function App() {
 
       <CardContent className="p-5 sm:p-6">
         <form onSubmit={handleScheduleSubmit} className="space-y-5">
-          {recentContacts.length > 0 && (
-            <div className="relative">
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={() => setContactPickerOpen((v) => !v)}
-                className="w-full justify-between text-xs text-slate-600"
-              >
-                <span className="flex items-center gap-2">
-                  <Users className="h-3.5 w-3.5 text-emerald-600" />
-                  Search &amp; Select Recent Contact
-                </span>
-                <span className="text-[11px] text-slate-400">
-                  {recentContacts.length} saved
-                </span>
-              </Button>
+          {/* WhatsApp Contacts & Chats Search Picker */}
+          <div className="relative">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => setContactPickerOpen((v) => !v)}
+              className="w-full justify-between text-xs text-slate-700"
+            >
+              <span className="flex items-center gap-2">
+                <Users className="h-3.5 w-3.5 text-emerald-600" />
+                {selectedGroupJid
+                  ? `Selected Group: ${recipientName || selectedGroupJid}`
+                  : "Search & Select WhatsApp Contact / Chat"}
+              </span>
+              <Badge variant={waContacts.length > 0 ? "default" : "secondary"} className="text-[10px]">
+                {waContacts.length > 0
+                  ? `${waContacts.length} synced`
+                  : isConnected
+                  ? "Syncing..."
+                  : "Link WhatsApp"}
+              </Badge>
+            </Button>
 
-              {contactPickerOpen && (
-                <div className="absolute left-0 right-0 top-10 z-40 overflow-hidden rounded-xl border border-border bg-white shadow-xl">
-                  <div className="flex items-center gap-2 border-b border-border px-3 py-2">
-                    <Search className="h-3.5 w-3.5 text-slate-400" />
-                    <input
-                      type="text"
-                      placeholder="Search saved contact by name or phone..."
-                      value={contactSearch}
-                      onChange={(e) => setContactSearch(e.target.value)}
-                      className="w-full bg-transparent text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none"
-                    />
-                  </div>
-                  <div className="max-h-48 overflow-y-auto p-1">
-                    {recentContacts.length === 0 ? (
-                      <p className="px-3 py-3 text-center text-xs text-slate-400">
-                        No matching contact
-                      </p>
-                    ) : (
-                      recentContacts.map((c) => (
-                        <button
-                          key={c.recipient}
-                          type="button"
-                          onClick={() => selectRecentContact(c)}
-                          className="flex w-full items-center justify-between rounded-lg px-3 py-2 text-left text-xs transition hover:bg-emerald-50 cursor-pointer"
-                        >
-                          <span className="font-medium text-slate-900">
-                            {c.recipientName || c.recipient}
-                          </span>
-                          {c.recipientName && (
-                            <span className="text-slate-500">{c.recipient}</span>
-                          )}
-                        </button>
-                      ))
-                    )}
-                  </div>
+            {contactPickerOpen && (
+              <div className="absolute left-0 right-0 top-10 z-40 overflow-hidden rounded-xl border border-border bg-white shadow-xl">
+                <div className="flex items-center gap-2 border-b border-border px-3 py-2">
+                  <Search className="h-3.5 w-3.5 text-slate-400" />
+                  <input
+                    type="text"
+                    placeholder="Search WhatsApp contacts or group chats..."
+                    value={contactSearch}
+                    onChange={(e) => setContactSearch(e.target.value)}
+                    className="w-full bg-transparent text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none"
+                    autoFocus
+                  />
                 </div>
-              )}
-            </div>
-          )}
+                <div className="max-h-56 overflow-y-auto p-1">
+                  {filteredWaContacts.length === 0 ? (
+                    <p className="px-3 py-4 text-center text-xs text-slate-400">
+                      {isConnected
+                        ? "No matching WhatsApp contacts found yet."
+                        : "Scan QR & link WhatsApp to load your contacts."}
+                    </p>
+                  ) : (
+                    filteredWaContacts.map((c) => (
+                      <button
+                        key={c.jid}
+                        type="button"
+                        onClick={() => selectWhatsAppContact(c)}
+                        className="flex w-full items-center justify-between rounded-lg px-3 py-2 text-left text-xs transition hover:bg-emerald-50 cursor-pointer"
+                      >
+                        <div className="flex min-w-0 items-center gap-2">
+                          <Badge variant="outline" className="shrink-0 text-[10px]">
+                            {c.isGroup ? "Group" : "Chat"}
+                          </Badge>
+                          <span className="truncate font-medium text-slate-900">
+                            {c.name}
+                          </span>
+                        </div>
+                        {c.phone && c.name !== c.phone && (
+                          <span className="ml-2 shrink-0 text-slate-500">{c.phone}</span>
+                        )}
+                      </button>
+                    ))
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
 
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div className="space-y-2">
@@ -730,9 +748,15 @@ export function App() {
               <CountryPhoneInput
                 id="recipient"
                 countryDial={countryDial}
-                onCountryDialChange={setCountryDial}
+                onCountryDialChange={(dial) => {
+                  setSelectedGroupJid(null);
+                  setCountryDial(dial);
+                }}
                 phoneNumber={phoneNumber}
-                onPhoneNumberChange={setPhoneNumber}
+                onPhoneNumberChange={(num) => {
+                  setSelectedGroupJid(null);
+                  setPhoneNumber(num);
+                }}
               />
             </div>
             <div className="space-y-2">

@@ -25,6 +25,13 @@ export interface WhatsAppState {
   lastError: string | null;
 }
 
+export interface WhatsAppContact {
+  jid: string;
+  name: string;
+  phone: string;
+  isGroup: boolean;
+}
+
 export type MessageStatus = "scheduled" | "sending" | "sent" | "failed";
 export type RepeatOption = "none" | "daily" | "weekly";
 

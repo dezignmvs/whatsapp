@@ -82,11 +82,45 @@ function getUserAuthDir(userId) {
   return path.join(AUTH_BASE_DIR, userId);
 }
 
+function getUserContactsFile(userId) {
+  return path.join(getUserAuthDir(userId), "wa_contacts.json");
+}
+
+function loadUserContacts(userId) {
+  const map = new Map();
+  try {
+    const file = getUserContactsFile(userId);
+    if (fs.existsSync(file)) {
+      const list = JSON.parse(fs.readFileSync(file, "utf8"));
+      for (const c of list) {
+        if (c?.jid) map.set(c.jid, c);
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return map;
+}
+
+function saveUserContacts(userId, map) {
+  try {
+    const authDir = getUserAuthDir(userId);
+    fs.mkdirSync(authDir, { recursive: true });
+    fs.writeFileSync(
+      getUserContactsFile(userId),
+      JSON.stringify(Array.from(map.values()), null, 2)
+    );
+  } catch {
+    // ignore
+  }
+}
+
 function getOrCreateSession(userId) {
   if (!sessions.has(userId)) {
     sessions.set(userId, {
       sock: null,
       isConnecting: false,
+      contacts: loadUserContacts(userId),
       state: {
         status: "disconnected",
         qr: null,
@@ -97,6 +131,59 @@ function getOrCreateSession(userId) {
     });
   }
   return sessions.get(userId);
+}
+
+function getSortedContacts(session) {
+  return Array.from(session.contacts.values()).sort((a, b) =>
+    (a.name || a.phone).localeCompare(b.name || b.phone)
+  );
+}
+
+function broadcastContacts(userId) {
+  const session = getOrCreateSession(userId);
+  io.to(`user:${userId}`).emit("wa:contacts", getSortedContacts(session));
+}
+
+function upsertUserContacts(userId, items) {
+  const session = getOrCreateSession(userId);
+  let changed = false;
+  for (const item of items) {
+    const jid = item?.id || item?.jid;
+    if (!jid) continue;
+    if (jid === "status@broadcast" || jid.endsWith("@lid")) continue;
+    const isGroup = jid.endsWith("@g.us");
+    if (!isGroup && !jid.endsWith("@s.whatsapp.net")) continue;
+
+    const existing = session.contacts.get(jid);
+    const phone = isGroup ? "" : formatPhoneFromJid(jid);
+    const name =
+      item.name ||
+      item.notify ||
+      item.verifiedName ||
+      item.subject ||
+      existing?.name ||
+      phone;
+
+    const next = {
+      jid,
+      name: String(name || phone),
+      phone,
+      isGroup,
+    };
+
+    if (
+      !existing ||
+      existing.name !== next.name ||
+      existing.phone !== next.phone
+    ) {
+      session.contacts.set(jid, next);
+      changed = true;
+    }
+  }
+  if (changed) {
+    saveUserContacts(userId, session.contacts);
+    broadcastContacts(userId);
+  }
 }
 
 function broadcastStatus(userId) {
@@ -115,7 +202,11 @@ async function broadcastMessages(userId) {
 }
 
 function normalizePhoneToJid(phone) {
-  const digits = String(phone).replace(/\D/g, "");
+  const raw = String(phone).trim();
+  if (raw.endsWith("@s.whatsapp.net") || raw.endsWith("@g.us")) {
+    return raw;
+  }
+  const digits = raw.replace(/\D/g, "");
   if (!digits) return null;
   return `${digits}@s.whatsapp.net`;
 }
@@ -161,6 +252,22 @@ async function connectWhatsAppForUser(userId) {
 
     sock.ev.on("creds.update", saveCreds);
 
+    sock.ev.on("messaging-history.set", ({ contacts = [], chats = [] }) => {
+      upsertUserContacts(userId, [...contacts, ...chats]);
+    });
+
+    sock.ev.on("contacts.upsert", (contacts) => {
+      upsertUserContacts(userId, contacts);
+    });
+
+    sock.ev.on("contacts.update", (contacts) => {
+      upsertUserContacts(userId, contacts);
+    });
+
+    sock.ev.on("chats.upsert", (chats) => {
+      upsertUserContacts(userId, chats);
+    });
+
     sock.ev.on("connection.update", async (update) => {
       const { connection, lastDisconnect, qr } = update;
 
@@ -197,6 +304,15 @@ async function connectWhatsAppForUser(userId) {
           lastError: null,
         };
         broadcastStatus(userId);
+
+        sock
+          .groupFetchAllParticipating()
+          .then((groups) => {
+            if (groups && typeof groups === "object") {
+              upsertUserContacts(userId, Object.values(groups));
+            }
+          })
+          .catch(() => {});
       }
 
       if (connection === "close") {
@@ -368,6 +484,7 @@ io.on("connection", async (socket) => {
 
   const session = getOrCreateSession(userId);
   socket.emit("wa:status", session.state);
+  socket.emit("wa:contacts", getSortedContacts(session));
 
   // Start or restore this user's WhatsApp QR/session automatically
   if (session.state.status === "disconnected" && !session.isConnecting) {
@@ -460,6 +577,11 @@ app.get("/api/status", requireAuth, (req, res) => {
   res.json({ ...session.state, dbReady });
 });
 
+app.get("/api/contacts", requireAuth, (req, res) => {
+  const session = getOrCreateSession(req.userId);
+  res.json(getSortedContacts(session));
+});
+
 app.post("/api/connect", requireAuth, async (req, res) => {
   await connectWhatsAppForUser(req.userId);
   res.json({ ok: true });
@@ -477,6 +599,7 @@ app.post("/api/disconnect", requireAuth, async (req, res) => {
   } finally {
     fs.rmSync(getUserAuthDir(userId), { recursive: true, force: true });
     session.isConnecting = false;
+    session.contacts.clear();
     session.state = {
       status: "disconnected",
       qr: null,
@@ -485,6 +608,7 @@ app.post("/api/disconnect", requireAuth, async (req, res) => {
       lastError: null,
     };
     broadcastStatus(userId);
+    broadcastContacts(userId);
     setTimeout(() => connectWhatsAppForUser(userId), 500);
   }
   res.json({ ok: true });
