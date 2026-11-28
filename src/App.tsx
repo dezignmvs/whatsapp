@@ -201,9 +201,30 @@ export function App() {
       })
       .catch(() => {});
 
+    const syncViaRest = async () => {
+      try {
+        const headers = { Authorization: `Bearer ${token}` };
+        const [statusRes, msgRes, contactsRes] = await Promise.all([
+          fetch(apiUrl("/api/status"), { headers }),
+          fetch(apiUrl("/api/messages"), { headers }),
+          fetch(apiUrl("/api/contacts"), { headers }),
+        ]);
+        if (statusRes.ok) setWaState(await statusRes.json());
+        if (msgRes.ok) setMessages(await msgRes.json());
+        if (contactsRes.ok) setWaContacts(await contactsRes.json());
+      } catch {
+        // ignore transient wake-up errors
+      }
+    };
+
+    syncViaRest();
+    const fallbackTimer = setInterval(syncViaRest, 6000);
+
     const socket: Socket = io(API_BASE_URL || undefined, {
       auth: { token },
-      transports: ["websocket", "polling"],
+      transports: ["polling", "websocket"],
+      reconnectionAttempts: 10,
+      reconnectionDelay: 2000,
     });
 
     socket.on("connect", () => setSocketConnected(true));
@@ -218,6 +239,7 @@ export function App() {
     socket.on("wa:contacts", (list: WhatsAppContact[]) => setWaContacts(list));
 
     return () => {
+      clearInterval(fallbackTimer);
       socket.disconnect();
     };
   }, [token]);
