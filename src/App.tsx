@@ -20,11 +20,13 @@ import {
   QrCode,
   RefreshCw,
   Repeat,
+  Search,
   Send,
   ShieldCheck,
   Smartphone,
   Sparkles,
   Trash2,
+  Users,
   Wifi,
   WifiOff,
   X,
@@ -51,6 +53,7 @@ import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { AuthPage } from "@/components/AuthPage";
+import { COUNTRY_CODES, CountryPhoneInput } from "@/components/CountryPhoneInput";
 import { API_BASE_URL, apiUrl } from "@/lib/api";
 import type {
   AuthUser,
@@ -130,7 +133,10 @@ export function App() {
 
   // Composer form state
   const [recipientName, setRecipientName] = useState("");
-  const [recipient, setRecipient] = useState("");
+  const [countryDial, setCountryDial] = useState("+91");
+  const [phoneNumber, setPhoneNumber] = useState("");
+  const [contactPickerOpen, setContactPickerOpen] = useState(false);
+  const [contactSearch, setContactSearch] = useState("");
   const [messageText, setMessageText] = useState("");
   const [imageFile, setImageFile] = useState<File | null>(null);
   const [imagePreviewUrl, setImagePreviewUrl] = useState<string | null>(null);
@@ -142,6 +148,10 @@ export function App() {
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState("all");
+  const [queueSearch, setQueueSearch] = useState("");
+
+  const cleanDigits = phoneNumber.replace(/\D/g, "");
+  const fullRecipient = cleanDigits ? `${countryDial}${cleanDigits}` : "";
 
   function handleAuthSuccess(newToken: string, newUser: AuthUser) {
     localStorage.setItem("pulsewa_token", newToken);
@@ -215,9 +225,52 @@ export function App() {
   }, [messages]);
 
   const filteredMessages = useMemo(() => {
-    if (activeTab === "all") return messages;
-    return messages.filter((m) => m.status === activeTab);
-  }, [messages, activeTab]);
+    const q = queueSearch.trim().toLowerCase();
+    return messages.filter((m) => {
+      const matchesTab = activeTab === "all" || m.status === activeTab;
+      if (!matchesTab) return false;
+      if (!q) return true;
+      return (
+        (m.recipientName || "").toLowerCase().includes(q) ||
+        m.recipient.toLowerCase().includes(q) ||
+        (m.message || "").toLowerCase().includes(q)
+      );
+    });
+  }, [messages, activeTab, queueSearch]);
+
+  const recentContacts = useMemo(() => {
+    const map = new Map<string, { recipient: string; recipientName: string }>();
+    for (const m of messages) {
+      if (!map.has(m.recipient)) {
+        map.set(m.recipient, {
+          recipient: m.recipient,
+          recipientName: m.recipientName || "",
+        });
+      }
+    }
+    const list = Array.from(map.values());
+    const q = contactSearch.trim().toLowerCase();
+    if (!q) return list;
+    return list.filter(
+      (c) =>
+        c.recipient.toLowerCase().includes(q) ||
+        c.recipientName.toLowerCase().includes(q)
+    );
+  }, [messages, contactSearch]);
+
+  function selectRecentContact(contact: { recipient: string; recipientName: string }) {
+    const sorted = [...COUNTRY_CODES].sort((a, b) => b.dial.length - a.dial.length);
+    const matched = sorted.find((c) => contact.recipient.startsWith(c.dial));
+    if (matched) {
+      setCountryDial(matched.dial);
+      setPhoneNumber(contact.recipient.slice(matched.dial.length));
+    } else {
+      setPhoneNumber(contact.recipient.replace(/^\+/, ""));
+    }
+    setRecipientName(contact.recipientName);
+    setContactPickerOpen(false);
+    setContactSearch("");
+  }
 
   async function handleRefreshQr() {
     if (!token) return;
@@ -266,8 +319,8 @@ export function App() {
     e.preventDefault();
     setFormError(null);
 
-    if (!recipient.trim()) {
-      setFormError("Please enter a recipient phone number with country code.");
+    if (!cleanDigits) {
+      setFormError("Please enter a valid phone number.");
       return;
     }
     if (!messageText.trim() && !imageFile) {
@@ -278,7 +331,7 @@ export function App() {
     setSubmitting(true);
     try {
       const formData = new FormData();
-      formData.append("recipient", recipient.trim());
+      formData.append("recipient", fullRecipient);
       formData.append("recipientName", recipientName.trim());
       formData.append("message", messageText.trim());
       formData.append(
@@ -302,7 +355,7 @@ export function App() {
       }
       setMessageText("");
       setRecipientName("");
-      setRecipient("");
+      setPhoneNumber("");
       clearSelectedImage();
     } catch (err) {
       setFormError(err instanceof Error ? err.message : "Something went wrong");
@@ -557,11 +610,11 @@ export function App() {
         {/* Mini WhatsApp Header */}
         <div className="flex items-center gap-3 bg-[#075E54] px-4 py-3 text-white">
           <div className="flex h-8 w-8 items-center justify-center rounded-full bg-emerald-400/25 text-xs font-bold">
-            {(recipientName || recipient || "WA").slice(0, 2).toUpperCase()}
+            {(recipientName || fullRecipient || "WA").slice(0, 2).toUpperCase()}
           </div>
           <div className="min-w-0 flex-1">
             <p className="truncate text-xs font-semibold">
-              {recipientName || recipient || "Recipient Name"}
+              {recipientName || fullRecipient || "Recipient Name"}
             </p>
             <p className="text-[10px] text-emerald-100/80">
               {sendNow
@@ -613,14 +666,73 @@ export function App() {
 
       <CardContent className="p-5 sm:p-6">
         <form onSubmit={handleScheduleSubmit} className="space-y-5">
+          {recentContacts.length > 0 && (
+            <div className="relative">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => setContactPickerOpen((v) => !v)}
+                className="w-full justify-between text-xs text-slate-600"
+              >
+                <span className="flex items-center gap-2">
+                  <Users className="h-3.5 w-3.5 text-emerald-600" />
+                  Search &amp; Select Recent Contact
+                </span>
+                <span className="text-[11px] text-slate-400">
+                  {recentContacts.length} saved
+                </span>
+              </Button>
+
+              {contactPickerOpen && (
+                <div className="absolute left-0 right-0 top-10 z-40 overflow-hidden rounded-xl border border-border bg-white shadow-xl">
+                  <div className="flex items-center gap-2 border-b border-border px-3 py-2">
+                    <Search className="h-3.5 w-3.5 text-slate-400" />
+                    <input
+                      type="text"
+                      placeholder="Search saved contact by name or phone..."
+                      value={contactSearch}
+                      onChange={(e) => setContactSearch(e.target.value)}
+                      className="w-full bg-transparent text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none"
+                    />
+                  </div>
+                  <div className="max-h-48 overflow-y-auto p-1">
+                    {recentContacts.length === 0 ? (
+                      <p className="px-3 py-3 text-center text-xs text-slate-400">
+                        No matching contact
+                      </p>
+                    ) : (
+                      recentContacts.map((c) => (
+                        <button
+                          key={c.recipient}
+                          type="button"
+                          onClick={() => selectRecentContact(c)}
+                          className="flex w-full items-center justify-between rounded-lg px-3 py-2 text-left text-xs transition hover:bg-emerald-50 cursor-pointer"
+                        >
+                          <span className="font-medium text-slate-900">
+                            {c.recipientName || c.recipient}
+                          </span>
+                          {c.recipientName && (
+                            <span className="text-slate-500">{c.recipient}</span>
+                          )}
+                        </button>
+                      ))
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div className="space-y-2">
-              <Label htmlFor="recipient">Phone Number (with country code)</Label>
-              <Input
+              <Label htmlFor="recipient">Phone Number</Label>
+              <CountryPhoneInput
                 id="recipient"
-                placeholder="+1 555 123 4567"
-                value={recipient}
-                onChange={(e) => setRecipient(e.target.value)}
+                countryDial={countryDial}
+                onCountryDialChange={setCountryDial}
+                phoneNumber={phoneNumber}
+                onPhoneNumberChange={setPhoneNumber}
               />
             </div>
             <div className="space-y-2">
@@ -811,10 +923,23 @@ export function App() {
   const queueCard = (
     <Card>
       <CardHeader className="border-b border-border/70 bg-slate-50/60 pb-4">
-        <CardTitle>Message Queue</CardTitle>
-        <CardDescription>
-          Track upcoming scheduled dispatches, recurring jobs, and delivered messages.
-        </CardDescription>
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <CardTitle>Message Queue</CardTitle>
+            <CardDescription>
+              Track upcoming scheduled dispatches, recurring jobs, and delivered messages.
+            </CardDescription>
+          </div>
+          <div className="relative w-full sm:w-64">
+            <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
+            <Input
+              placeholder="Search name, phone, message..."
+              value={queueSearch}
+              onChange={(e) => setQueueSearch(e.target.value)}
+              className="h-9 pl-9 text-xs"
+            />
+          </div>
+        </div>
       </CardHeader>
 
       <CardContent className="p-5 sm:p-6">
