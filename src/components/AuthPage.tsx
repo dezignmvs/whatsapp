@@ -21,6 +21,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { apiUrl } from "@/lib/api";
 import type { AuthUser } from "@/types/whatsapp";
 
 interface AuthPageProps {
@@ -41,7 +42,8 @@ export function AuthPage({ onAuthSuccess }: AuthPageProps) {
     setLoading(true);
 
     try {
-      const endpoint = mode === "login" ? "/api/auth/login" : "/api/auth/signup";
+      const endpoint =
+        mode === "login" ? apiUrl("/api/auth/login") : apiUrl("/api/auth/signup");
       const body =
         mode === "login"
           ? { email: email.trim(), password }

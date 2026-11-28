@@ -51,6 +51,7 @@ import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { AuthPage } from "@/components/AuthPage";
+import { API_BASE_URL, apiUrl } from "@/lib/api";
 import type {
   AuthUser,
   RepeatOption,
@@ -167,7 +168,7 @@ export function App() {
   useEffect(() => {
     if (!token) return;
 
-    fetch("/api/auth/me", {
+    fetch(apiUrl("/api/auth/me"), {
       headers: { Authorization: `Bearer ${token}` },
     })
       .then((res) => {
@@ -185,7 +186,7 @@ export function App() {
       })
       .catch(() => {});
 
-    const socket: Socket = io({
+    const socket: Socket = io(API_BASE_URL || undefined, {
       auth: { token },
       transports: ["websocket", "polling"],
     });
@@ -220,7 +221,7 @@ export function App() {
 
   async function handleRefreshQr() {
     if (!token) return;
-    await fetch("/api/connect", {
+    await fetch(apiUrl("/api/connect"), {
       method: "POST",
       headers: { Authorization: `Bearer ${token}` },
     });
@@ -228,7 +229,7 @@ export function App() {
 
   async function handleDisconnect() {
     if (!token) return;
-    await fetch("/api/disconnect", {
+    await fetch(apiUrl("/api/disconnect"), {
       method: "POST",
       headers: { Authorization: `Bearer ${token}` },
     });
@@ -290,7 +291,7 @@ export function App() {
         formData.append("image", imageFile);
       }
 
-      const res = await fetch("/api/messages", {
+      const res = await fetch(apiUrl("/api/messages"), {
         method: "POST",
         headers: { Authorization: `Bearer ${token}` },
         body: formData,
@@ -312,7 +313,7 @@ export function App() {
 
   async function handleDeleteMessage(id: string) {
     if (!token) return;
-    await fetch(`/api/messages/${id}`, {
+    await fetch(apiUrl(`/api/messages/${id}`), {
       method: "DELETE",
       headers: { Authorization: `Bearer ${token}` },
     });
@@ -320,7 +321,7 @@ export function App() {
 
   async function handleSendNow(id: string) {
     if (!token) return;
-    await fetch(`/api/messages/${id}/send-now`, {
+    await fetch(apiUrl(`/api/messages/${id}/send-now`), {
       method: "POST",
       headers: { Authorization: `Bearer ${token}` },
     });
@@ -881,7 +882,7 @@ export function App() {
                     <div className="flex items-start gap-3">
                       {item.imagePath && (
                         <img
-                          src={item.imagePath}
+                          src={apiUrl(item.imagePath)}
                           alt={item.imageName || "Attached image"}
                           className="h-12 w-12 shrink-0 rounded-lg border border-border object-cover"
                         />
